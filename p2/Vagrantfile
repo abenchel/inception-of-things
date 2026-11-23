@@ -1,0 +1,17 @@
+Vagrant.configure("2") do |config|
+  config.vm.box = "ubuntu-jammy-amd64"
+  config.vm.box_url = "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64-vagrant.box"
+
+  config.vm.define "abenchelS" do |server|
+    server.vm.hostname = "abenchelS"
+    server.vm.network "private_network", ip: "192.168.56.110"
+
+    server.vm.provider "virtualbox" do |vb|
+      vb.name = "abenchelS"
+      vb.memory = "1024"
+      vb.cpus = "1"
+    end
+
+    server.vm.provision "shell", path: "scripts/server.sh"
+  end
+end
