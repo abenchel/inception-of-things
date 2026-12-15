@@ -1,14 +1,23 @@
-# Works on both host architectures, picked automatically from `uname -m`:
-#   - amd64 (school PC / Debian VM, Intel/AMD)  -> official Ubuntu cloud image (tested, original setup)
-#   - arm64 (MacBook M1/M2/M3, VirtualBox 7.1+) -> bento/ubuntu-22.04 (has an arm64 VirtualBox build)
-#   - arm64 Linux with libvirt (Debian arm64 VM) -> cloud-image/ubuntu-22.04 (see the libvirt block below)
-# To force one manually: HOST_ARCH=amd64 vagrant up   (or HOST_ARCH=arm64)
+# Provider, picked automatically:
+#   - Linux host with /dev/kvm (e.g. the Debian VM, KVM enabled) -> libvirt + official Fedora libvirt box
+#   - arm64 Linux host without KVM (Debian arm64 VM on a Mac)    -> libvirt, QEMU emulation
+#   - anything else (no KVM)                                       -> VirtualBox + official Ubuntu box
+# VirtualBox and KVM cannot share VT-x on the same kernel, and VirtualBox nested in VirtualBox
+# is too slow for K3s (the guest stops answering SSH), hence libvirt whenever KVM is there.
+# To force one: VAGRANT_DEFAULT_PROVIDER=virtualbox vagrant up   (or libvirt)
 HOST_ARCH = ENV.fetch("HOST_ARCH", `uname -m`.strip)
 ARM64 = ["arm64", "aarch64"].include?(HOST_ARCH)
+LINUX = RUBY_PLATFORM.include?("linux")
+ENV["VAGRANT_DEFAULT_PROVIDER"] ||= (LINUX && (ARM64 || File.exist?("/dev/kvm"))) ? "libvirt" : "virtualbox"
+
+FEDORA_LIBVIRT_BOX = ARM64 ?
+  "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/aarch64/images/Fedora-Cloud-Base-Vagrant-libvirt-45-1.4.aarch64.vagrant.libvirt.box" :
+  "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Vagrant-libvirt-45-1.4.x86_64.vagrant.libvirt.box"
 
 Vagrant.configure("2") do |config|
+  # VirtualBox: official Ubuntu cloud image (arm64 Macs: bento, the only arm64 VirtualBox build)
   if ARM64
-    config.vm.box = "bento/ubuntu-22.04" # Vagrant downloads the arm64 variant automatically
+    config.vm.box = "bento/ubuntu-22.04"
   else
     config.vm.box = "ubuntu-jammy-amd64"
     config.vm.box_url = "https://cloud-images.ubuntu.com/jammy/current/jammy-server-cloudimg-amd64-vagrant.box"
@@ -24,22 +33,21 @@ Vagrant.configure("2") do |config|
       vb.cpus = ENV.fetch("CPUS", "1").to_i  # more on a slow host: CPUS=2 vagrant up
     end
 
-    # arm64 Linux host with libvirt (e.g. Debian arm64 VM on the MacBook).
-    # Ignored by VirtualBox and on amd64. Needs: sudo apt install qemu-efi-aarch64 rsync
-    if ARM64
-      server.vm.provider "libvirt" do |lv, override|
-        # bento has no libvirt arm64 build, and Debian's Vagrant (2.3.x) ignores box architecture
-        # (it downloads amd64). So add the arm64 box once by hand (see README, section 5):
-        #   curl -fL -o arm64.box https://vagrantcloud.com/cloud-image/boxes/ubuntu-22.04/versions/20260926.0.0/providers/libvirt/arm64/vagrant.box
-        #   vagrant box add --name cloud-image-ubuntu-22.04-arm64 arm64.box && rm arm64.box
-        override.vm.box = "cloud-image-ubuntu-22.04-arm64"
-        # This box disables /vagrant; server.sh needs it. rsync = copied at `vagrant up`/`vagrant rsync`.
-        override.vm.synced_folder ".", "/vagrant", type: "rsync", disabled: false
-        override.vm.boot_timeout = 900 # software emulation (no /dev/kvm) boots slowly
+    server.vm.provider "libvirt" do |lv, override|
+      # Official Fedora libvirt box, published by Fedora itself
+      override.vm.box = ARM64 ? "fedora-cloud-libvirt-aarch64" : "fedora-cloud-libvirt"
+      override.vm.box_url = FEDORA_LIBVIRT_BOX
+      # server.sh needs /vagrant (the YAMLs); rsync = copied at `vagrant up`/`vagrant rsync`
+      override.vm.synced_folder ".", "/vagrant", type: "rsync", disabled: false
 
-        lv.default_prefix = ""         # domain named "abenchelS", not "p2_abenchelS"
-        lv.memory = 1024
-        lv.cpus = ENV.fetch("CPUS", "1").to_i  # more on a slow host: CPUS=2 vagrant up
+      lv.default_prefix = ""           # domain named "abenchelS", not "p2_abenchelS"
+      # Fedora 45 + K3s does not fit in 1 GB / 1 CPU under nested KVM (API server times out,
+      # node stays NotReady). The subject only *advises* 1 CPU / 512-1024 MB.
+      lv.memory = ENV.fetch("MEMORY", "2048").to_i
+      lv.cpus = ENV.fetch("CPUS", "2").to_i
+
+      if ARM64
+        override.vm.boot_timeout = 900 # software emulation (no /dev/kvm) boots slowly
         lv.machine_type = "virt"
         lv.machine_arch = "aarch64"
         # arm64 + ACPI requires UEFI: loader + nvram makes vagrant-libvirt use a pflash loader
@@ -49,13 +57,14 @@ Vagrant.configure("2") do |config|
         lv.graphics_type = "none"      # also drops the x86-only cirrus video card
         lv.input type: "keyboard", bus: "usb" # default ps2 mouse does not exist on arm64
         lv.usb_controller model: "qemu-xhci"  # needed by the usb keyboard above
-        if File.exist?("/dev/kvm")
-          lv.cpu_mode = "host-passthrough"
-        else
-          lv.driver = "qemu"           # no /dev/kvm (no nested virt on the Mac): software emulation
-          lv.cpu_mode = "custom"       # TCG has no host-model CPU
-          lv.cpu_model = "cortex-a57"
-        end
+      end
+
+      if File.exist?("/dev/kvm")
+        lv.cpu_mode = "host-passthrough"
+      else
+        lv.driver = "qemu"             # no /dev/kvm: software emulation
+        lv.cpu_mode = "custom"         # TCG has no host-model CPU
+        lv.cpu_model = ARM64 ? "cortex-a57" : "qemu64"
       end
     end
 

@@ -4,7 +4,9 @@ Projet école : K3s + Vagrant. Seule la **Partie 2** existe (`p2/`) : 1 VM K3s s
 Réponds en français. Doc d'apprentissage complète dans `docs/` (lire `docs/README.md` d'abord).
 
 ## Structure
-- `p2/Vagrantfile` : VM `abenchelS`, IP `192.168.56.110`, 1 CPU / 1 Go. Choisit la box selon `uname -m` (forçable via `HOST_ARCH=amd64|arm64`).
+- `p2/Vagrantfile` : VM `abenchelS`, IP `192.168.56.110`. Provider auto : libvirt si `/dev/kvm` (box Fedora 45 officielle, 2 CPU / 2 Go), sinon VirtualBox (box Ubuntu, 1 CPU / 1 Go). `HOST_ARCH=amd64|arm64` force l arch.
+- `p2/scripts/install.sh` (`make install`) : KVM + libvirt + Vagrant + vagrant-libvirt dans la Debian, bloque les modules VirtualBox.
+- `docs/host-vm/start-debian.sh` : sur le PC, lance la Debian avec QEMU/KVM (port SSH 2222).
 - `p2/scripts/server.sh` : installe K3s (`--node-ip=192.168.56.110`), applique `p2/confs/*.yaml`, puis attend Traefik + les applis (timeout 5 min).
 - `p2/confs/` : app1 (1 replica), app2 (3 replicas), app3 (1), `ingress.yaml` (app1.com, app2.com, défaut -> app3).
 
@@ -16,7 +18,8 @@ Réponds en français. Doc d'apprentissage complète dans `docs/` (lire `docs/RE
 ## Environnements
 | Où | Provider | Box | État |
 | :--- | :--- | :--- | :--- |
-| PC école amd64 | VirtualBox | `ubuntu-jammy-amd64` (cloud-images) | marche (origine) |
+| PC école amd64, Debian sous **QEMU/KVM** (SSH `-p 2222 ayoub@127.0.0.1`) | libvirt + KVM imbriqué | Fedora 45 libvirt officielle | **marche, vérifié 2026-12-15** (`make test` OK) |
+| PC école amd64, Debian sous VirtualBox | VirtualBox ou KVM | — | **ne marche pas** : K3s trop lent / Guru Meditation VirtualBox |
 | MacBook M3 | VirtualBox 7.2 | `bento/ubuntu-22.04` arm64 | **marche, vérifié** |
 | VM Debian 13 arm64 `ttt` sur le Mac (SSH `-p 2222 abenchel@127.0.0.1`, par clé) | libvirt (émulation QEMU, pas de /dev/kvm) | `cloud-image-ubuntu-22.04-arm64` ajoutée à la main | boote, applis OK, mais Traefik timeout (trop lent) |
 

@@ -1,235 +1,174 @@
-# Inception-of-Things (IoT) — Setup & Reference Guide
+# Inception-of-Things (IoT) — Partie 2
 
-A step-by-step guide to setting up the host virtual machine, installing **VirtualBox** and **Vagrant**, and running the **Inception-of-Things** Kubernetes (K3s / K3d / Argo CD) project.
+K3s en mode server dans une VM Vagrant `abenchelS` (`192.168.56.110`), trois applications web et un Ingress Traefik qui route selon l'en-tête `Host` :
 
-> 📚 **Learning guide (French):** concepts, line-by-line explanation, defense questions, debugging and real-world usage in [`docs/`](docs/README.md).
+| Requête | Réponse |
+| :--- | :--- |
+| `curl -H "Host: app1.com" 192.168.56.110` | app1 (1 replica) |
+| `curl -H "Host: app2.com" 192.168.56.110` | app2 (3 replicas) |
+| `curl 192.168.56.110` (tout autre Host) | app3 (par défaut) |
+
+> Guide d'apprentissage détaillé (concepts, explication ligne par ligne, questions de soutenance, débogage) : [`docs/`](docs/README.md).
 
 ---
 
-## 1. Architecture Overview (2-Layer Setup)
+## 1. Architecture
 
-Because the entire project must be run inside a virtual machine, your setup uses **nested virtualization** (a VM running inside another VM):
+Le sujet impose que **tout le projet tourne dans une machine virtuelle**. On a donc trois niveaux :
 
-| Layer | Environment | Role |
+```text
+PC de l'école (Ubuntu, 7,6 Go RAM)
+└── QEMU/KVM ─ VM Debian 13 « incpt_f_things » (4 vCPU, 3,5 Go)   ← la « virtual machine » du sujet
+    └── Vagrant + libvirt/KVM ─ VM Fedora 45 « abenchelS » (2 vCPU, 2 Go)
+        └── K3s (server) + Traefik + app-one / app-two ×3 / app-three
+```
+
+Le sujet autorise ce choix : *« You can use any tools you want to set up your host virtual machine as well as the provider used in Vagrant. »*
+
+---
+
+## 2. Démarrage rapide
+
+```bash
+# Sur le PC : démarrer la Debian (avec fenêtre, ou « headless » sans fenêtre)
+docs/host-vm/start-debian.sh            # copie aussi dans ~/goinfre/debian-kvm/
+ssh -p 2222 ayoub@127.0.0.1
+
+# Dans la Debian
+cd ~/Desktop/inception-of-things/p2
+make install   # une seule fois : KVM, libvirt, Vagrant, plugin vagrant-libvirt
+make up        # crée la VM et installe tout (5 à 10 min) — jamais avec sudo
+make status    # kubectl get all,ingress dans la VM
+make test      # les 3 curl ci-dessus
+make clean     # supprime la VM
+```
+
+Dans la VM K3s : `vagrant ssh abenchelS`, puis `kubectl get nodes -o wide`, `kubectl get all`, `kubectl get ingress`.
+
+---
+
+## 3. Installation de zéro
+
+### 3.1 Sur le PC : la VM Debian sous QEMU/KVM
+
+Prérequis : `qemu-system-x86_64`, `qemu-img`, le firmware OVMF, et l'accès à `/dev/kvm` (`[ -w /dev/kvm ] && echo ok`).
+
+Si la Debian existe déjà dans VirtualBox, on convertit son disque (le `.vdi` n'est pas modifié) :
+
+```bash
+mkdir -p ~/goinfre/debian-kvm && cd ~/goinfre/debian-kvm
+qemu-img convert -p -O qcow2 ~/goinfre/incpt_f_things/incpt_f_things.vdi debian.qcow2
+cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
+```
+
+Puis `docs/host-vm/start-debian.sh`. Réglages par variables : `VM_MEM`, `VM_CPUS`, `VM_DISK`, `VM_SSH_PORT`.
+
+Pour garder de la RAM au PC, la Debian démarre en mode texte : `sudo systemctl set-default multi-user.target` (retour au bureau : `graphical.target`).
+
+### 3.2 Dans la Debian : `make install`
+
+[`p2/scripts/install.sh`](p2/scripts/install.sh) (à lancer en utilisateur normal, il appelle `sudo` lui-même) :
+
+1. vérifie VT-x (`vmx`/`svm`), la RAM et les CPU ;
+2. décharge et bloque les modules VirtualBox, qui empêchent KVM de démarrer ;
+3. installe QEMU, libvirt, `dnsmasq`, `rsync` et les outils de compilation du plugin ;
+4. charge KVM et vérifie `/dev/kvm` ;
+5. active `libvirtd` et ajoute l'utilisateur aux groupes `libvirt` et `kvm` ;
+6. installe Vagrant depuis le dépôt HashiCorp, puis le plugin `vagrant-libvirt`.
+
+Il peut être relancé sans risque. Après l'ajout au groupe `libvirt`, se déconnecter et se reconnecter (ou `sg libvirt -c "make up"`).
+
+---
+
+## 4. Ce qui a changé, et pourquoi
+
+### 4.1 Avant / après
+
+| | Avant | Maintenant |
 | :--- | :--- | :--- |
-| **Layer 1 (Host PC)** | School iMac (Ubuntu) + VirtualBox | Runs your **Debian Host VM** |
-| **Layer 2 (Inside Debian VM)** | Debian + VirtualBox + Vagrant | Runs your **Part 1 & Part 2 K3s VMs** (and Docker/K3d for Part 3) |
+| VM Debian (PC) | VirtualBox 7.2, 4,8 Go, 4 vCPU, bureau GNOME | **QEMU/KVM**, 3,5 Go, 4 vCPU, mode texte |
+| Provider Vagrant (Debian) | VirtualBox | **libvirt/KVM** (choisi automatiquement si `/dev/kvm` existe) |
+| Box | `ubuntu-jammy-amd64` (Ubuntu 22.04, cloud-images.ubuntu.com) | **Fedora 45 Cloud, box libvirt officielle** (download.fedoraproject.org) ; la box Ubuntu reste pour VirtualBox |
+| Ressources VM K3s | 1 vCPU, 1 Go | **2 vCPU, 2 Go** sous libvirt (`CPUS=`, `MEMORY=`) ; inchangé sous VirtualBox |
+| `server.sh` | Ubuntu seulement (`apt`) | Ubuntu (`apt`) **et** Fedora (`dnf`, correctifs réseau, firewalld coupé), `--flannel-iface` explicite, relançable |
+| `make install` | `../p1/scripts/install.sh` (VirtualBox) | **`scripts/install.sh`** (KVM + libvirt) |
+| Applications, Ingress, IP, nom de VM | — | **inchangés** (`confs/*.yaml` non modifiés) |
 
-> **Tip:** If `vagrant` is already installed on the host Ubuntu PC (`vagrant --version`), you can run Part 1 and Part 2 directly on Ubuntu and only use the Debian VM for Part 3. Otherwise, follow the full nested setup below.
+### 4.2 Les problèmes rencontrés, dans l'ordre
 
----
+1. **`make up` lancé avec `sudo`** : le dossier `.vagrant` appartenait à root et la VM n'était jamais créée. → Toujours lancer `make up` en utilisateur normal ; si besoin `sudo chown -R $USER: .vagrant`.
+2. **Le PC entier se figeait** : la Debian avait 4,8 Go sur 7,6 Go, plus VS Code. → Debian réduite à 3,5 Go et passée en mode texte.
+3. **État Vagrant corrompu après un gel** (« VM was created with a user that doesn't match ») : fichiers de `.vagrant` vides. → `VBoxManage unregistervm abenchelS --delete` puis `rm -rf .vagrant`.
+4. **VirtualBox dans VirtualBox trop lent pour K3s** : dès le démarrage de K3s, l'horloge de la VM prenait 60 s de retard et son SSH ne répondait plus, avec 1, 2 ou 8 vCPU. → Passage à libvirt/KVM dans la Debian.
+5. **KVM dans une Debian sous VirtualBox : plantage de VirtualBox** (`Guru Meditation -2701 VERR_VMM_RING0_ASSERTION`, `pgmPoolTracDerefGCPhys … fIsNested=true`), un bug de la pagination imbriquée de VirtualBox 7.2.22. → La Debian tourne désormais sous QEMU/KVM : KVM dans KVM est la combinaison imbriquée la mieux supportée.
+6. **VM K3s à 1 Go : nœud `NotReady`** (168 Mo libres, API « TLS handshake timeout »). Fedora 45 + K3s 1.37 ne tient pas dans 1 Go. → 2 Go et 2 vCPU sous libvirt.
+7. **VirtualBox et KVM ne peuvent pas partager VT-x** dans le même noyau, même sans VM allumée. → `install.sh` bloque les modules VirtualBox dans la Debian.
 
-## 2. Host Debian VM Setup (On the School Ubuntu PC)
+### 4.3 Conformité au sujet
 
-Before installing anything inside Debian, make sure your Debian VM has enough resources and **nested virtualization** enabled.
-
-### Recommended VM Specs
-* **OS:** Debian 12 (Bookworm) — `amd64`
-* **RAM:** At least **4096 MB** (4 GB)
-* **CPUs:** At least **2 CPUs**
-* **Disk:** At least **30 GB**
-
-### Enable Nested Virtualization
-1. **Shut down** your Debian VM completely.
-2. In VirtualBox on the host PC, open **Settings → System → Processor** and check **Enable Nested VT-x/AMD-V**.
-   * *Alternatively, via terminal on the host Ubuntu PC:*
-     ```bash
-     # Replace "Debian" with the exact name of your VM
-     VBoxManage modifyvm "Debian" --nested-hw-virt on
-     ```
-3. Start your Debian VM, open a terminal inside it, and verify nested virtualization is active:
-   ```bash
-   egrep -c '(vmx|svm)' /proc/cpuinfo
-   ```
-   > **Expected output:** A number greater than `0` (e.g., `2` or `4`). If it prints `0`, nested virtualization is not enabled yet.
+- **Tout tourne dans une VM** (la Debian) : oui.
+- **Provider Vagrant libre** : explicitement autorisé (page 4).
+- **`box_url` publiée par la distribution elle-même** : la box libvirt vient de `download.fedoraproject.org` (Fedora), la box VirtualBox de `cloud-images.ubuntu.com` (Ubuntu).
+- **Dernière version stable de la distribution** : Fedora 45 sous libvirt. La branche VirtualBox utilise encore Ubuntu 22.04, qui n'est pas la dernière LTS.
+- **1 CPU et 512 Mo/1 Go** : le sujet le *conseille fortement* sans l'imposer. Sous libvirt la VM a 2 vCPU / 2 Go, nécessaires en virtualisation imbriquée (point 6 ci-dessus) : à justifier en soutenance.
+- **Nom `abenchelS`, IP `192.168.56.110`, 3 replicas pour app2, Ingress** : inchangés.
 
 ---
 
-## 3. Install VirtualBox (Inside the Debian VM)
+## 5. Fichiers de `p2/`
 
-Debian does not include VirtualBox in its default repositories, so you need to add Oracle's official repository first.
-
-```bash
-# 1. Update packages and install prerequisites
-sudo apt update
-sudo apt install -y curl gpg lsb-release linux-headers-$(uname -r) build-essential dkms
-
-# 2. Add Oracle VirtualBox GPG key and repository
-curl -fsSL https://www.virtualbox.org/download/oracle_vbox_2016.asc | sudo gpg --dearmor -o /usr/share/keyrings/oracle-virtualbox-2016.gpg
-echo "deb [arch=amd64 signed-by=/usr/share/keyrings/oracle-virtualbox-2016.gpg] https://download.virtualbox.org/virtualbox/debian $(lsb_release -cs) contrib" | sudo tee /etc/apt/sources.list.d/virtualbox.list
-
-# 3. Install VirtualBox
-sudo apt update
-sudo apt install -y virtualbox-7.0
+```text
+p2/
+├── Makefile            install / up / status / test / clean / re
+├── Vagrantfile         VM abenchelS ; provider et box choisis automatiquement
+├── scripts/
+│   ├── install.sh      installe KVM, libvirt, Vagrant, vagrant-libvirt (dans la Debian)
+│   └── server.sh       dans la VM : réseau, K3s, applications, attente de Traefik
+└── confs/
+    ├── app1.yaml       Deployment + Service app-one (1 replica)
+    ├── app2.yaml       Deployment + Service app-two (3 replicas)
+    ├── app3.yaml       Deployment + Service app-three (1 replica)
+    └── ingress.yaml    app1.com -> app-one, app2.com -> app-two, défaut -> app-three
+docs/host-vm/
+└── start-debian.sh     sur le PC : lance la Debian avec QEMU/KVM
 ```
 
-**Verify installation:**
-```bash
-vboxmanage --version
-```
+Choix du provider dans le `Vagrantfile` :
 
----
-
-## 4. Install Vagrant (Inside the Debian VM)
-
-Add HashiCorp's official repository and install Vagrant:
-
-```bash
-# 1. Add HashiCorp GPG key and repository
-curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
-echo "deb [arch=amd64 signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
-
-# 2. Install Vagrant
-sudo apt update && sudo apt install -y vagrant
-```
-
-**Verify installation:**
-```bash
-vagrant --version
-```
-
----
-
-## 5. Running on a MacBook Apple Silicon (arm64: M1 / M2 / M3)
-
-The same `p2/` folder works on **both** architectures. Nothing to edit: the architecture is detected automatically.
-
-| | amd64 (school PC / Debian VM) | arm64 (MacBook M-series) |
+| Hôte (là où tourne Vagrant) | Provider | Box |
 | :--- | :--- | :--- |
-| Detection | `uname -m` = `x86_64` | `uname -m` = `arm64` |
-| Vagrant box | `ubuntu-jammy-amd64` (official Ubuntu cloud image) | `bento/ubuntu-22.04` (arm64 VirtualBox build) |
-| App image | `paulbouwer/hello-kubernetes:1.10` | `paulbouwer/hello-kubernetes:1.11` (1.10 is amd64-only) |
-| Where it is chosen | `p2/Vagrantfile` (top `if ARM64`) | `p2/scripts/server.sh` (`fix_image`) |
+| Linux avec `/dev/kvm` (la Debian) | libvirt + KVM | Fedora 45 libvirt x86_64 (officielle) |
+| Linux arm64 sans KVM (Debian arm64 sur Mac) | libvirt, émulation QEMU | Fedora 45 libvirt aarch64 (officielle) — **non testé** |
+| Autre (macOS, Linux sans KVM) | VirtualBox | Ubuntu 22.04 officielle (amd64) / `bento/ubuntu-22.04` (arm64) |
 
-The YAML files in `confs/` are **not modified**: on arm64, `server.sh` swaps the image tag on the fly before `kubectl apply`.
-
-### Requirements on macOS
-* **VirtualBox 7.1 or newer** (first version with Apple Silicon support): `VBoxManage --version`
-* **Vagrant 2.4 or newer** (picks the arm64 box automatically): `vagrant --version`
-* No nested virtualization needed: the K3s VM runs directly on the Mac.
-
-```bash
-cd p2
-vagrant up
-curl -H "Host: app1.com" 192.168.56.110
-```
-
-### Forcing an architecture
-To test the other branch, or if detection is wrong:
-```bash
-HOST_ARCH=amd64 vagrant up
-```
-```bash
-HOST_ARCH=arm64 vagrant up
-```
-
-### Editing on amd64 without breaking arm64 (and vice versa)
-* Changing the amd64 box: edit only the `else` branch of the `if ARM64` block in `p2/Vagrantfile`.
-* Changing the app image: if the new tag is multi-arch (check on Docker Hub, "OS/ARCH" column), put it in the YAMLs and delete the `fix_image` swap in `server.sh`. If it is amd64-only, update the `sed` line so arm64 still gets a working tag.
-* Anything else (IP, memory, YAMLs, ingress) is shared by both.
-
-### Inside a Debian arm64 VM on the Mac (libvirt, nested)
-Debian arm64 uses **libvirt** (`vagrant-libvirt`) instead of VirtualBox. The `if ARM64` libvirt block in `p2/Vagrantfile` handles it: box `cloud-image/ubuntu-22.04` (bento has no libvirt arm64 build), UEFI firmware, arm64 CPU, no x86-only devices, `/vagrant` copied with rsync.
-
-```bash
-sudo apt install -y vagrant vagrant-libvirt libvirt-daemon-system qemu-system-arm qemu-efi-aarch64 rsync
-```
-```bash
-sudo usermod -aG libvirt $USER   # then log out and back in
-```
-Add the arm64 box once (Debian's Vagrant 2.3.x ignores box architecture and would download amd64):
-```bash
-curl -fL -o arm64.box https://vagrantcloud.com/cloud-image/boxes/ubuntu-22.04/versions/20260926.0.0/providers/libvirt/arm64/vagrant.box
-```
-```bash
-vagrant box add --name cloud-image-ubuntu-22.04-arm64 arm64.box && rm arm64.box
-```
-```bash
-cd p2 && vagrant up --provider=libvirt
-```
-
-* **Slow:** if `ls /dev/kvm` finds nothing, the VM is fully emulated in software. Boot and K3s can take 10+ minutes (`boot_timeout` is set to 900 s).
-* **`/vagrant` is a copy:** after editing `confs/`, run `vagrant rsync` (or `vagrant reload --provision`).
-* **NVRAM error at start** (`Unable to find any firmware` / vars file missing):
-  ```bash
-  sudo cp /usr/share/AAVMF/AAVMF_VARS.fd /var/lib/libvirt/qemu/nvram/abenchelS_VARS.fd
-  ```
-* Running directly on macOS (above) is faster and simpler; this route only mirrors the school "everything in a VM" setup.
+Forcer un provider : `VAGRANT_DEFAULT_PROVIDER=virtualbox make up` (ou `libvirt`).
 
 ---
 
-## 6. Project Repository Structure
+## 6. Dépannage
 
-Place all project files in the required root directories:
+| Symptôme | Cause / solution |
+| :--- | :--- |
+| `Permission denied` / `.vagrant` appartient à root | `make up` lancé avec `sudo` : `sudo chown -R $USER: .vagrant` |
+| `kvm: enabling virtualization failed`, pas de `/dev/kvm` | Modules VirtualBox chargés : `make install` (ou `sudo modprobe -r vboxnetadp vboxnetflt vboxdrv && sudo modprobe kvm_intel`) |
+| `Call to virConnectOpen failed: permission denied` | Pas encore dans le groupe `libvirt` : se reconnecter ou `sg libvirt -c "make up"` |
+| Nœud `NotReady`, `TLS handshake timeout` | VM K3s trop petite : garder `MEMORY=2048`, `CPUS=2` |
+| `Connection refused` sur `192.168.56.110` juste après le démarrage | Traefik démarre environ 1 min après K3s ; `server.sh` l'attend déjà |
+| Guru Meditation VirtualBox | Ne plus lancer la Debian dans VirtualBox : `docs/host-vm/start-debian.sh` |
+| `/vagrant` pas à jour après modification de `confs/` | Sous libvirt c'est une copie rsync : `vagrant rsync` puis `vagrant provision` |
+| PC figé | Pas assez de RAM : fermer navigateur et VS Code inutiles, Debian en mode texte |
+
+Plus de commandes : [`docs/04-commandes-debug.md`](docs/04-commandes-debug.md).
+
+---
+
+## 7. Dépôt
 
 ```text
 .
-├── p1/                 # Part 1: K3s Server + Agent (2 VMs)
-│   ├── Vagrantfile
-│   ├── scripts/
-│   └── confs/
-├── p2/                 # Part 2: K3s Mono-server + 3 Apps + Ingress (1 VM)
-│   ├── Vagrantfile
-│   ├── scripts/
-│   │   └── server.sh
-│   └── confs/
-│       ├── app1.yaml
-│       ├── app2.yaml
-│       ├── app3.yaml
-│       └── ingress.yaml
-├── p3/                 # Part 3: K3d + Argo CD (GitOps)
-│   ├── scripts/
-│   └── confs/
-└── bonus/              # Optional: Local GitLab + Argo CD
-    ├── scripts/
-    └── confs/
+├── p1/      Partie 1 (K3s server + worker)
+├── p2/      Partie 2 (ce document)
+├── p3/      Partie 3 (K3d + Argo CD)
+├── bonus/   GitLab local
+└── docs/    guide d'apprentissage + docs/host-vm/start-debian.sh
 ```
-
----
-
-## 7. Useful Vagrant & K3s Commands
-
-### Managing VMs (run inside `p1/` or `p2/`)
-```bash
-vagrant validate        # Check Vagrantfile syntax
-vagrant up              # Create, boot, and provision VM(s)
-vagrant status          # Check if VM(s) are running
-vagrant ssh             # Connect via SSH (add VM name in p1, e.g., vagrant ssh <login>S)
-vagrant halt            # Stop VM(s) cleanly
-vagrant destroy -f      # Delete VM(s) completely for a fresh start
-```
-
-### Verifying Part 2 (K3s + 3 Apps + Traefik Ingress)
-Inside the VM (`vagrant ssh`):
-```bash
-kubectl get nodes -o wide
-kubectl get all
-kubectl get ingress
-```
-
-From the Debian terminal (outside the K3s VM):
-```bash
-# Test Host-based routing via Traefik Ingress
-curl -H "Host: app1.com" 192.168.56.110   # -> App 1
-curl -H "Host: app2.com" 192.168.56.110   # -> App 2 (3 replicas)
-curl 192.168.56.110                       # -> App 3 (default)
-```
-
-*(Optional) To open `app1.com` and `app2.com` in a web browser inside Debian:*
-```bash
-echo "192.168.56.110 app1.com app2.com" | sudo tee -a /etc/hosts
-```
-
----
-
-## 8. Quick Troubleshooting
-
-* **`vboxmanage: command not found`:** VirtualBox is not installed yet or failed to install. Re-run Step 3 and check that `linux-headers-$(uname -r)` installed without errors.
-* **`VT-x is not available` when running `vagrant up`:** Nested virtualization is disabled on your outer Debian VM. Shut down Debian and re-check Step 2.
-* **`/etc/vbox/networks.conf` IP range error (`192.168.56.x`):** VirtualBox 6.1.28+ restricts host-only IP ranges by default. Allow the range with:
-  ```bash
-  sudo mkdir -p /etc/vbox
-  echo "* 192.168.56.0/24" | sudo tee -a /etc/vbox/networks.conf
-  ```
-* **`no matching manifest for linux/arm64` / pods in `ImagePullBackOff` on the Mac:** the image has no arm64 build. Check the swap in `p2/scripts/server.sh` (see Section 5).
-* **Box not found for arm64 / `vagrant up` downloads an amd64 box on the Mac:** update Vagrant to 2.4+ and VirtualBox to 7.1+.

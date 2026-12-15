@@ -2,9 +2,9 @@ IP = 192.168.56.110
 
 all: up
 
-# Installs VirtualBox + Vagrant on the host (Debian/Ubuntu), same script as p1. Then: make up
+# Installs KVM + libvirt + Vagrant + vagrant-libvirt in the Debian VM. Then: make up
 install:
-	bash ../p1/scripts/install.sh
+	bash scripts/install.sh
 
 up:
 	vagrant up
