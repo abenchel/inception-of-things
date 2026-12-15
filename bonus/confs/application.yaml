@@ -1,0 +1,20 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: playground
+  namespace: argocd
+spec:
+  project: default
+  source:
+    # Same as Part 3, but the repo is the LOCAL Gitea, reached through its in-cluster Service
+    # (namespace gitea, port 3000). Credentials: Secret gitea-playground-repo (scripts/push-repo.sh).
+    repoURL: http://gitea-http.gitea.svc.cluster.local:3000/root/playground.git
+    targetRevision: HEAD
+    path: .
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: dev
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

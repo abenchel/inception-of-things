@@ -1,0 +1,136 @@
+# -*- mode: ruby -*-
+# vi: set ft=ruby :
+
+# Project layout:
+#   Vagrantfile              this file (machines, networks, provisioning order)
+#   Makefile                 `make install` installs VirtualBox + Vagrant on the host
+#   scripts/                 shell scripts run in the VMs (install.sh and fetch-token.sh run on the host)
+#   conf/                    configuration files uploaded to the VMs
+
+ARM64 = ["arm64", "aarch64"].include?(ENV.fetch("HOST_ARCH", `uname -m`.strip))
+# arm64 Linux host (Debian VM on the Mac): no VirtualBox there, only libvirt (QEMU emulation).
+# Everywhere else, VirtualBox only: never pick libvirt, even if the plugin is installed.
+LIBVIRT = ARM64 && RUBY_PLATFORM.include?("linux")
+ENV["VAGRANT_DEFAULT_PROVIDER"] = LIBVIRT ? "libvirt" : "virtualbox"
+
+SERVER_IP = "192.168.56.110"
+WORKER_IP = "192.168.56.111"
+
+# The server generates its own node token. Right before the worker is
+# created, scripts/fetch-token.sh reads it from the server (over `vagrant ssh`)
+# and saves it here on the host. This file is secret: add it to .gitignore.
+TOKEN_FILE = File.join(__dir__, ".k3s-node-token")
+
+# Vagrant checks that the upload source exists before the trigger has run,
+# so make sure an (empty) file is always there. The worker script refuses
+# to continue if the token is empty.
+File.write(TOKEN_FILE, "", perm: 0600) unless File.exist?(TOKEN_FILE)
+
+Vagrant.configure("2") do |config|
+  # VirtualBox on Apple Silicon (M1/M2/M3) only runs arm64 guests, and Fedora ships no
+  # arm64 VirtualBox box, so use bento's there. Force with HOST_ARCH=amd64|arm64.
+  if LIBVIRT
+    config.vm.box = "fedora-cloud-aarch64"
+    config.vm.box_url = "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/aarch64/images/Fedora-Cloud-Base-Vagrant-libvirt-45-1.4.aarch64.vagrant.libvirt.box"
+  elsif ARM64
+    config.vm.box = "bento/fedora-42"
+  else
+    config.vm.box = "fedora-cloud"
+    config.vm.box_url = "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Vagrant-VirtualBox-45-1.4.x86_64.vagrant.virtualbox.box"
+  end
+  config.ssh.insert_key = false
+  config.ssh.username = "vagrant"
+
+  # Nested virtualization (this host is itself a VM) makes boots slow:
+  # allow 10 minutes instead of the default 5.
+  config.vm.boot_timeout = LIBVIRT ? 1800 : 600  # software emulation boots very slowly
+
+  config.vm.provider "virtualbox" do |vb|
+    vb.gui = false
+    # No audio or USB controller: not needed, and they can fail in a nested host.
+    vb.customize ["modifyvm", :id, "--audio-enabled", "off", "--usb-ohci", "off", "--usb-ehci", "off", "--usb-xhci", "off"]
+  end
+
+  # arm64 Linux host only (same setup as p2). Needs: sudo apt install qemu-efi-aarch64
+  if LIBVIRT
+    config.vm.provider "libvirt" do |lv|
+      lv.default_prefix = ""          # domains named mben-jadS / mben-jadSW
+      lv.memory = 1024
+      lv.cpus = ENV.fetch("CPUS", "2").to_i  # 2: emulated boot is much faster (VirtualBox stays at 1)
+      lv.machine_type = "virt"
+      lv.machine_arch = "aarch64"
+      lv.loader = "/usr/share/AAVMF/AAVMF_CODE.fd"  # arm64 + ACPI requires UEFI
+      lv.features = ["acpi"]          # default adds apic/pae, which are x86-only
+      lv.graphics_type = "none"       # also drops the x86-only cirrus video card
+      lv.input type: "keyboard", bus: "usb"  # no ps2 on arm64
+      lv.usb_controller model: "qemu-xhci"
+      if File.exist?("/dev/kvm")
+        lv.cpu_mode = "host-passthrough"
+      else
+        lv.driver = "qemu"            # no /dev/kvm (no nested virt on the Mac)
+        lv.cpu_mode = "custom"
+        lv.cpu_model = "cortex-a57"
+      end
+    end
+  end
+
+  # Keep the project folder out of the guest.
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+
+  # =========================
+  # K3s SERVER
+  # =========================
+  config.vm.define "mben-jadS" do |master|
+    master.vm.hostname = "mben-jadS"
+    master.vm.network "private_network", ip: SERVER_IP
+
+    master.vm.provider "virtualbox" do |vb|
+      vb.name = "mben-jadS"
+      vb.memory = 1024
+      vb.cpus = ENV.fetch("CPUS", "1").to_i  # more on a slow host: CPUS=2 vagrant up
+    end
+    master.vm.provider "libvirt" do |lv|
+      lv.nvram = "/var/lib/libvirt/qemu/nvram/mben-jadS_VARS.fd"
+    end
+
+    master.vm.provision "file", source: "conf/00-vagrant-hardening.conf", destination: "/tmp/00-vagrant-hardening.conf"
+    master.vm.provision "shell", name: "base", privileged: true, path: "scripts/base.sh",
+                        env: { "NODE_IP" => SERVER_IP }
+    master.vm.provision "shell", name: "k3s-server", privileged: true, path: "scripts/k3s-server.sh",
+                        env: { "SERVER_IP" => SERVER_IP }
+  end
+
+  # =========================
+  # K3s WORKER
+  # =========================
+  config.vm.define "mben-jadSW" do |worker|
+    worker.vm.hostname = "mben-jadSW"
+    worker.vm.network "private_network", ip: WORKER_IP
+
+    worker.vm.provider "virtualbox" do |vb|
+      vb.name = "mben-jadSW"
+      vb.memory = 1024
+      vb.cpus = ENV.fetch("CPUS", "1").to_i  # more on a slow host: CPUS=2 vagrant up
+    end
+    worker.vm.provider "libvirt" do |lv|
+      lv.nvram = "/var/lib/libvirt/qemu/nvram/mben-jadSW_VARS.fd"
+    end
+
+    # On the host: read the real token from the server before provisioning.
+    # Vagrant does not run `inline` through a shell: it splits it into words
+    # and runs the first word directly, hence `sh <script> <file>`.
+    fetch_script = File.join(__dir__, "scripts", "fetch-token.sh")
+    worker.trigger.before [:up, :provision] do |t|
+      t.info = "Fetching the K3s node token from mben-jadS"
+      t.on_error = :continue
+      t.run = { inline: "sh \"#{fetch_script}\" \"#{TOKEN_FILE}\"" }
+    end
+
+    worker.vm.provision "file", source: "conf/00-vagrant-hardening.conf", destination: "/tmp/00-vagrant-hardening.conf"
+    worker.vm.provision "shell", name: "base", privileged: true, path: "scripts/base.sh",
+                        env: { "NODE_IP" => WORKER_IP }
+    worker.vm.provision "file", source: TOKEN_FILE, destination: "/tmp/k3s-node-token"
+    worker.vm.provision "shell", name: "k3s-worker", privileged: true, path: "scripts/k3s-worker.sh",
+                        env: { "SERVER_IP" => SERVER_IP, "WORKER_IP" => WORKER_IP }
+  end
+end

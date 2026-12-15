@@ -1,0 +1,36 @@
+# Step 9: evaluation VM (Debian 13, VirtualBox) for the bonus lab (Gitea is light: 2 CPU / 4 GB is enough).
+# From bonus/:  vagrant up   then   vagrant ssh   then   cd k3s_tutorial/bonus && make setup
+# Size can be changed without editing the file:  VM_CPUS=4 VM_MEMORY=8192 vagrant up
+VM_CPUS   = (ENV["VM_CPUS"]   || 2).to_i
+VM_MEMORY = (ENV["VM_MEMORY"] || 4096).to_i   # MB
+
+Vagrant.configure("2") do |config|
+  config.vm.box = "bento/debian-13"
+  config.vm.hostname = "iot-bonus"
+  config.vm.boot_timeout = 600
+
+  # The whole repo (p1, p3, bonus) is shared live with the VM (VirtualBox shared folder:
+  # bento boxes ship the Guest Additions, nothing to install on the host).
+  config.vm.synced_folder "..", "/home/vagrant/k3s_tutorial"
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+
+  # Host ports -> same ports in the VM, bound to the host's 127.0.0.1 only (not the network):
+  #   8888 app, 8080 Gitea (http://gitea.localhost:8080), 8443 Argo CD UI
+  [8888, 8080, 8443].each do |port|
+    config.vm.network "forwarded_port", guest: port, host: port, host_ip: "127.0.0.1"
+  end
+
+  config.vm.provider "virtualbox" do |vb|
+    vb.name   = "iot-bonus"
+    vb.cpus   = VM_CPUS
+    vb.memory = VM_MEMORY
+  end
+
+  # Installs the tools only. The lab itself is started by hand (make setup) after 'vagrant ssh',
+  # so the docker group is active and the evaluator sees every step.
+  config.vm.provision "shell", privileged: false, inline: <<-SHELL
+    set -e
+    cd ~/k3s_tutorial/bonus
+    bash scripts/install.sh
+  SHELL
+end

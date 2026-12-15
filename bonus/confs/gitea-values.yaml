@@ -1,0 +1,61 @@
+# Minimal Gitea for a local k3d lab. Used with the official Gitea Helm chart 12.7.0 (= Gitea 1.27.0).
+# Single pod, SQLite, no external dependency: the chart's README "minimal DEV installation",
+# plus persistence so the repo survives a pod restart.
+
+# The chart pulls PostgreSQL-HA and a Valkey cluster by default: not needed for 1 user.
+postgresql-ha:
+  enabled: false
+postgresql:
+  enabled: false
+valkey-cluster:
+  enabled: false
+valkey:
+  enabled: false
+
+# Web UI on http://gitea.localhost:8080 (browsers resolve *.localhost to 127.0.0.1;
+# k3d maps host port 8080 to Traefik, the ingress controller k3s ships).
+ingress:
+  enabled: true
+  className: traefik
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web   # plain HTTP entrypoint (port 80)
+  hosts:
+    - host: gitea.localhost
+      paths:
+        - path: /
+
+persistence:
+  enabled: true
+  size: 1Gi                 # k3s local-path storage; one small repo
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+test:
+  enabled: false            # no 'helm test' pod
+
+gitea:
+  admin:
+    existingSecret: gitea-admin-secret   # created by scripts/gitea.sh (random password)
+    email: root@gitea.localhost
+    passwordMode: keepUpdated
+  config:
+    server:
+      ROOT_URL: http://gitea.localhost:8080/   # clone URLs shown in the UI
+      DISABLE_SSH: true                        # git over HTTP only
+    database:
+      DB_TYPE: sqlite3
+    session:
+      PROVIDER: memory
+    cache:
+      ADAPTER: memory
+    queue:
+      TYPE: level
+    service:
+      DISABLE_REGISTRATION: true               # nobody can sign up: only root
+    repository:
+      DEFAULT_BRANCH: main

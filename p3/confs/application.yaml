@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: playground
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/ElyWacime/welyousf.git
+    targetRevision: HEAD        # latest commit on the default branch
+    path: .                     # deployment.yaml sits at the repo root
+  destination:
+    server: https://kubernetes.default.svc   # this same cluster
+    namespace: dev
+  syncPolicy:
+    automated:
+      prune: true      # delete resources removed from Git
+      selfHeal: true   # revert manual kubectl changes back to Git
