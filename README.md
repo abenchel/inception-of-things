@@ -13,6 +13,68 @@
 
 ---
 
+## 0. Première fois sur un PC (pas à pas)
+
+`goinfre` est propre à chaque poste : à refaire sur chaque nouveau PC. Ta Debian existe déjà dans VirtualBox ; on la fait tourner avec QEMU/KVM à la place.
+
+**Sur le PC :**
+
+```bash
+# 1. Éteindre la Debian dans VirtualBox (le disque ne doit pas être utilisé pendant la copie)
+VBoxManage controlvm inception_of_thingss acpipowerbutton    # nom de la VM : VBoxManage list vms
+
+# 2. Convertir son disque au format QEMU (1 à 2 min ; le .vdi d'origine n'est pas modifié)
+mkdir -p ~/goinfre/debian-kvm && cd ~/goinfre/debian-kvm
+qemu-img convert -p -O qcow2 ~/goinfre/inception_of_thingss/inception_of_thingss.vdi debian.qcow2
+
+# 3. Mettre le script de lancement à côté et le rendre exécutable
+#    (copie de docs/host-vm/start-debian.sh : depuis GitHub, ou recopié à la main)
+chmod +x start-debian.sh
+
+# 4. Démarrer la Debian avec QEMU/KVM
+./start-debian.sh            # avec fenêtre : le terminal reste occupé tant que la Debian tourne
+./start-debian.sh headless   # sans fenêtre : le terminal est libre
+```
+
+- `qemu-img convert` : copie le disque VirtualBox (`.vdi`) en disque QEMU (`.qcow2`). `-p` affiche la progression, `-O qcow2` choisit le format.
+- `chmod +x` : autorise le script à être lancé.
+- Si la VM VirtualBox démarre en **EFI** (`VBoxManage showvminfo <vm> --machinereadable | grep firmware`), lancer `VM_FIRMWARE=efi ./start-debian.sh`. Par défaut : BIOS.
+- Avec fenêtre : ne pas faire Ctrl+C dans ce terminal (ça coupe la Debian d'un coup). Ouvrir un 2e terminal pour SSH.
+
+**Dans la Debian** (fenêtre QEMU), si SSH n'est pas installé (`ssh.service could not be found`) :
+
+```bash
+sudo apt update && sudo apt install -y openssh-server
+sudo systemctl enable --now ssh
+```
+
+**Sur le PC, environ 30 s après le démarrage** (2e terminal) :
+
+```bash
+ssh -p 2222 <utilisateur>@127.0.0.1
+```
+
+- `Connection reset by peer` : la Debian démarre encore, ou SSH n'est pas installé (voir ci-dessus).
+- `WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!` / `Host key verification failed` : normal ici, pas une attaque. Le PC a gardé l'empreinte d'une autre machine qui répondait avant sur `127.0.0.1:2222` (ancienne Debian, ou SSH réinstallé). On efface l'ancienne empreinte, puis on se reconnecte et on répond `yes` :
+
+  ```bash
+  ssh-keygen -f "/home/abenchel/.ssh/known_hosts" -R "[127.0.0.1]:2222"
+  ssh -p 2222 <utilisateur>@127.0.0.1
+  ```
+
+  `ssh-keygen -R` supprime du fichier `known_hosts` la ligne enregistrée pour `[127.0.0.1]:2222` (`-f` : le fichier à modifier). À refaire à chaque nouvelle Debian sur ce port.
+
+**Dans la Debian (SSH), une seule fois :**
+
+```bash
+cd ~/chemin/vers/inception-of-things
+git fetch origin && git checkout ayoub    # les scripts libvirt sont sur cette branche
+cd p2 && make install                     # KVM, libvirt, Vagrant, vagrant-libvirt
+exit                                      # se reconnecter (groupe libvirt), puis : make up
+```
+
+---
+
 ## 1. Architecture
 
 Le sujet impose que **tout le projet tourne dans une machine virtuelle**. On a donc trois niveaux :
@@ -44,7 +106,7 @@ Ensuite, à chaque fois :
 ~/goinfre/debian-kvm/start-debian.sh headless   # ou sans fenêtre
 
 # 2. Environ 20 s plus tard : se connecter
-ssh -p 2222 ayoub@127.0.0.1
+ssh -p 2222 <utilisateur>@127.0.0.1
 
 # 3. Dans la Debian : une partie à la fois
 cd ~/Desktop/inception-of-things/p1   # Partie 1
@@ -66,6 +128,30 @@ Dans les VM K3s : `vagrant ssh mben-jadS` (p1) ou `vagrant ssh abenchelS` (p2), 
 
 > **`goinfre` :** le disque de la Debian (`~/goinfre/debian-kvm/debian.qcow2`, 22 Go) est sur le stockage local du poste. Il peut être absent sur un autre PC ou vidé selon les règles du campus : pousser le code sur GitHub et garder une copie du `.qcow2` ailleurs.
 
+### 2.1 Si p1 reste sous VirtualBox : passer de p2 à p1 (et retour)
+
+Ici p1 utilise libvirt comme p2 : rien à faire de plus que `make clean` / `make up`. Mais si p1 reste sous VirtualBox (ancienne version, ou `VAGRANT_DEFAULT_PROVIDER=virtualbox`), VirtualBox et KVM ne peuvent pas utiliser VT-x en même temps : il faut changer de « propriétaire » **dans la Debian**. Ne pas arrêter QEMU sur le PC (ça éteindrait toute la Debian).
+
+```bash
+# p2 -> p1 (VirtualBox)
+cd p2 && make clean                           # libère l'IP .110 et la RAM
+sudo modprobe -r kvm_intel kvm                # décharge KVM
+sudo modprobe vboxdrv                         # charge VirtualBox
+sudo modprobe vboxnetflt vboxnetadp           # réseau VirtualBox (192.168.56.x)
+cd ../p1 && make up
+
+# p1 -> p2 (KVM)
+cd p1 && make clean
+sudo modprobe -r vboxnetadp vboxnetflt vboxdrv
+sudo modprobe kvm_intel                       # /dev/kvm réapparaît
+cd ../p2 && make up
+```
+
+- `modprobe -r` refuse si une VM tourne encore (« module is in use ») : d'où le `make clean` avant.
+- Vérifier qui a VT-x : `lsmod | grep -E "^(kvm|vbox)"` et `ls /dev/kvm`.
+- VirtualBox doit être installé dans la Debian (`VBoxManage --version`).
+- **Non testé** : VirtualBox dans une Debian sous QEMU/KVM peut être aussi lent que VirtualBox dans VirtualBox (K3s qui ne répond plus).
+
 ---
 
 ## 3. Installation de zéro
@@ -78,9 +164,10 @@ Si la Debian existe déjà dans VirtualBox, on convertit son disque (le `.vdi` n
 
 ```bash
 mkdir -p ~/goinfre/debian-kvm && cd ~/goinfre/debian-kvm
-qemu-img convert -p -O qcow2 ~/goinfre/incpt_f_things/incpt_f_things.vdi debian.qcow2
-cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
+qemu-img convert -p -O qcow2 ~/goinfre/<vm>/<vm>.vdi debian.qcow2
 ```
+
+En EFI (`VM_FIRMWARE=efi`), le script crée lui-même `vars.fd` (variables UEFI) à partir d'OVMF.
 
 Copier le script sur le PC (il est dans le dépôt, donc dans la Debian) et le lancer :
 
@@ -92,7 +179,7 @@ chmod +x ~/goinfre/debian-kvm/start-debian.sh
 
 (La toute première fois, la Debian est encore dans VirtualBox : récupérer le script depuis GitHub, ou le recopier à la main.)
 
-Réglages par variables : `VM_MEM` (Mio, défaut 3584), `VM_CPUS` (défaut 4), `VM_DISK`, `VM_SSH_PORT` (défaut 2222). Exemple : `VM_MEM=4096 ~/goinfre/debian-kvm/start-debian.sh`.
+Réglages par variables : `VM_MEM` (Mio, défaut 3584), `VM_CPUS` (défaut 4), `VM_DISK`, `VM_SSH_PORT` (défaut 2222), `VM_FIRMWARE` (`bios` par défaut, ou `efi` : doit correspondre à la VM VirtualBox d'origine). Exemple : `VM_MEM=4096 ~/goinfre/debian-kvm/start-debian.sh`.
 
 **Nouvelle VM créée avec virt-manager** au lieu du script : dans les détails de la VM, section **CPUs**, cocher « Copier la configuration du CPU de l'hôte (host-passthrough) ». Vérifications : sur le PC `cat /sys/module/kvm_intel/parameters/nested` → `Y` ; dans la VM `grep -c vmx /proc/cpuinfo` → plus de 0.
 
@@ -197,6 +284,8 @@ Forcer un provider : `VAGRANT_DEFAULT_PROVIDER=virtualbox make up` (ou `libvirt`
 | Guru Meditation VirtualBox | Ne plus lancer la Debian dans VirtualBox : `docs/host-vm/start-debian.sh` |
 | `/vagrant` pas à jour après modification de `confs/` | Sous libvirt c'est une copie rsync : `vagrant rsync` puis `vagrant provision` |
 | PC figé | Pas assez de RAM : fermer navigateur et VS Code inutiles, Debian en mode texte |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` en SSH | Nouvelle Debian sur le même port : `ssh-keygen -f "/home/abenchel/.ssh/known_hosts" -R "[127.0.0.1]:2222"` puis reconnexion (`yes`) |
+| `Connection reset by peer` en SSH | Debian pas encore démarrée, ou `openssh-server` absent : voir section 0 |
 | `make up` p1 ou p2 échoue, IP `192.168.56.110` déjà prise | L'autre partie tourne encore : `make clean` dans son dossier |
 | Debian introuvable après changement de poste | `goinfre` est local au poste : restaurer la copie du `.qcow2` |
 
