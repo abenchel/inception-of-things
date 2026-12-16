@@ -1,6 +1,7 @@
-# Inception-of-Things (IoT) — Partie 2
+# Inception-of-Things (IoT)
 
-K3s en mode server dans une VM Vagrant `abenchelS` (`192.168.56.110`), trois applications web et un Ingress Traefik qui route selon l'en-tête `Host` :
+- **Partie 1** (`p1/`) : deux VM Vagrant, `mben-jadS` (K3s server, `192.168.56.110`) et `mben-jadSW` (K3s agent, `192.168.56.111`).
+- **Partie 2** (`p2/`) : une VM `abenchelS` (`192.168.56.110`), K3s server, trois applications web et un Ingress Traefik qui route selon l'en-tête `Host` :
 
 | Requête | Réponse |
 | :--- | :--- |
@@ -19,31 +20,51 @@ Le sujet impose que **tout le projet tourne dans une machine virtuelle**. On a d
 ```text
 PC de l'école (Ubuntu, 7,6 Go RAM)
 └── QEMU/KVM ─ VM Debian 13 « incpt_f_things » (4 vCPU, 3,5 Go)   ← la « virtual machine » du sujet
-    └── Vagrant + libvirt/KVM ─ VM Fedora 45 « abenchelS » (2 vCPU, 2 Go)
-        └── K3s (server) + Traefik + app-one / app-two ×3 / app-three
+    ├── p1 : Vagrant + libvirt/KVM ─ VM Fedora 45 « mben-jadS » (2 vCPU, 1,5 Go) + « mben-jadSW » (2 vCPU, 1 Go)
+    │        └── K3s server + K3s agent
+    └── p2 : Vagrant + libvirt/KVM ─ VM Fedora 45 « abenchelS » (2 vCPU, 2 Go)
+             └── K3s (server) + Traefik + app-one / app-two ×3 / app-three
 ```
+
+`start-debian.sh` lance la Debian avec **QEMU** (le programme qui crée la VM : disque, réseau, écran) accéléré par **KVM** (le noyau Linux fait exécuter la VM par le processeur). L'option `-cpu host` transmet le VT-x du PC à la Debian, ce qui lui permet de faire tourner à son tour les VM K3s avec KVM. VirtualBox n'est plus utilisé.
 
 Le sujet autorise ce choix : *« You can use any tools you want to set up your host virtual machine as well as the provider used in Vagrant. »*
 
 ---
 
-## 2. Démarrage rapide
+## 2. Utilisation au quotidien
+
+À faire **une seule fois** : convertir le disque de la Debian (section 3.1), puis `make install` dans la Debian (section 3.2).
+
+Ensuite, à chaque fois :
 
 ```bash
-# Sur le PC : démarrer la Debian (avec fenêtre, ou « headless » sans fenêtre)
-docs/host-vm/start-debian.sh            # copie aussi dans ~/goinfre/debian-kvm/
+# 1. Sur le PC : démarrer la Debian (copie du script dans ~/goinfre/debian-kvm/)
+~/goinfre/debian-kvm/start-debian.sh            # avec fenêtre
+~/goinfre/debian-kvm/start-debian.sh headless   # ou sans fenêtre
+
+# 2. Environ 20 s plus tard : se connecter
 ssh -p 2222 ayoub@127.0.0.1
 
-# Dans la Debian
-cd ~/Desktop/inception-of-things/p2
-make install   # une seule fois : KVM, libvirt, Vagrant, plugin vagrant-libvirt
-make up        # crée la VM et installe tout (5 à 10 min) — jamais avec sudo
+# 3. Dans la Debian : une partie à la fois
+cd ~/Desktop/inception-of-things/p1   # Partie 1
+make up        # 2 VM, environ 10 min — jamais avec sudo
+make status    # les 2 nœuds Ready
+make clean     # OBLIGATOIRE avant p2 : même IP .110, et pas assez de RAM pour les deux
+
+cd ../p2                               # Partie 2
+make up        # environ 5 à 10 min
 make status    # kubectl get all,ingress dans la VM
-make test      # les 3 curl ci-dessus
-make clean     # supprime la VM
+make test      # les 3 curl du tableau ci-dessus
+make clean
+
+# 4. Éteindre la Debian
+sudo poweroff
 ```
 
-Dans la VM K3s : `vagrant ssh abenchelS`, puis `kubectl get nodes -o wide`, `kubectl get all`, `kubectl get ingress`.
+Dans les VM K3s : `vagrant ssh mben-jadS` (p1) ou `vagrant ssh abenchelS` (p2), puis `kubectl get nodes -o wide`, `kubectl get all`, `kubectl get ingress`.
+
+> **`goinfre` :** le disque de la Debian (`~/goinfre/debian-kvm/debian.qcow2`, 22 Go) est sur le stockage local du poste. Il peut être absent sur un autre PC ou vidé selon les règles du campus : pousser le code sur GitHub et garder une copie du `.qcow2` ailleurs.
 
 ---
 
@@ -61,13 +82,25 @@ qemu-img convert -p -O qcow2 ~/goinfre/incpt_f_things/incpt_f_things.vdi debian.
 cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
 ```
 
-Puis `docs/host-vm/start-debian.sh`. Réglages par variables : `VM_MEM`, `VM_CPUS`, `VM_DISK`, `VM_SSH_PORT`.
+Copier le script sur le PC (il est dans le dépôt, donc dans la Debian) et le lancer :
+
+```bash
+scp -P 2222 ayoub@127.0.0.1:Desktop/inception-of-things/docs/host-vm/start-debian.sh ~/goinfre/debian-kvm/
+chmod +x ~/goinfre/debian-kvm/start-debian.sh
+~/goinfre/debian-kvm/start-debian.sh
+```
+
+(La toute première fois, la Debian est encore dans VirtualBox : récupérer le script depuis GitHub, ou le recopier à la main.)
+
+Réglages par variables : `VM_MEM` (Mio, défaut 3584), `VM_CPUS` (défaut 4), `VM_DISK`, `VM_SSH_PORT` (défaut 2222). Exemple : `VM_MEM=4096 ~/goinfre/debian-kvm/start-debian.sh`.
+
+**Nouvelle VM créée avec virt-manager** au lieu du script : dans les détails de la VM, section **CPUs**, cocher « Copier la configuration du CPU de l'hôte (host-passthrough) ». Vérifications : sur le PC `cat /sys/module/kvm_intel/parameters/nested` → `Y` ; dans la VM `grep -c vmx /proc/cpuinfo` → plus de 0.
 
 Pour garder de la RAM au PC, la Debian démarre en mode texte : `sudo systemctl set-default multi-user.target` (retour au bureau : `graphical.target`).
 
 ### 3.2 Dans la Debian : `make install`
 
-[`p2/scripts/install.sh`](p2/scripts/install.sh) (à lancer en utilisateur normal, il appelle `sudo` lui-même) :
+`make install`, dans `p1/` ou `p2/`, lance [`p2/scripts/install.sh`](p2/scripts/install.sh) (en utilisateur normal, il appelle `sudo` lui-même) :
 
 1. vérifie VT-x (`vmx`/`svm`), la RAM et les CPU ;
 2. décharge et bloque les modules VirtualBox, qui empêchent KVM de démarrer ;
@@ -89,9 +122,10 @@ Il peut être relancé sans risque. Après l'ajout au groupe `libvirt`, se déco
 | VM Debian (PC) | VirtualBox 7.2, 4,8 Go, 4 vCPU, bureau GNOME | **QEMU/KVM**, 3,5 Go, 4 vCPU, mode texte |
 | Provider Vagrant (Debian) | VirtualBox | **libvirt/KVM** (choisi automatiquement si `/dev/kvm` existe) |
 | Box | `ubuntu-jammy-amd64` (Ubuntu 22.04, cloud-images.ubuntu.com) | **Fedora 45 Cloud, box libvirt officielle** (download.fedoraproject.org) ; la box Ubuntu reste pour VirtualBox |
-| Ressources VM K3s | 1 vCPU, 1 Go | **2 vCPU, 2 Go** sous libvirt (`CPUS=`, `MEMORY=`) ; inchangé sous VirtualBox |
+| Ressources VM K3s | 1 vCPU, 1 Go | p2 : **2 vCPU, 2 Go** ; p1 : server **2 vCPU, 1,5 Go**, worker **2 vCPU, 1 Go** (`CPUS=`, `MEMORY=`) ; inchangé sous VirtualBox |
 | `server.sh` | Ubuntu seulement (`apt`) | Ubuntu (`apt`) **et** Fedora (`dnf`, correctifs réseau, firewalld coupé), `--flannel-iface` explicite, relançable |
-| `make install` | `../p1/scripts/install.sh` (VirtualBox) | **`scripts/install.sh`** (KVM + libvirt) |
+| `make install` (p1 et p2) | `p1/scripts/install.sh` (VirtualBox) | **`p2/scripts/install.sh`** (KVM + libvirt) |
+| `p1/Vagrantfile` | VirtualBox sur amd64, libvirt seulement sur arm64 | libvirt dès que `/dev/kvm` existe, box Fedora 45 libvirt x86_64 officielle |
 | Applications, Ingress, IP, nom de VM | — | **inchangés** (`confs/*.yaml` non modifiés) |
 
 ### 4.2 Les problèmes rencontrés, dans l'ordre
@@ -111,11 +145,12 @@ Il peut être relancé sans risque. Après l'ajout au groupe `libvirt`, se déco
 - **`box_url` publiée par la distribution elle-même** : la box libvirt vient de `download.fedoraproject.org` (Fedora), la box VirtualBox de `cloud-images.ubuntu.com` (Ubuntu).
 - **Dernière version stable de la distribution** : Fedora 45 sous libvirt. La branche VirtualBox utilise encore Ubuntu 22.04, qui n'est pas la dernière LTS.
 - **1 CPU et 512 Mo/1 Go** : le sujet le *conseille fortement* sans l'imposer. Sous libvirt la VM a 2 vCPU / 2 Go, nécessaires en virtualisation imbriquée (point 6 ci-dessus) : à justifier en soutenance.
-- **Nom `abenchelS`, IP `192.168.56.110`, 3 replicas pour app2, Ingress** : inchangés.
+- **Partie 1** : 2 machines Vagrant, noms login + `S` / login + `SW`, IP `.110` / `.111` sur une interface dédiée, SSH sans mot de passe, K3s controller + agent, `kubectl` : vérifié (`make status`, les 2 nœuds `Ready`).
+- **Partie 2** : nom `abenchelS`, IP `192.168.56.110`, 3 replicas pour app2, Ingress : inchangés, vérifié (`make test`).
 
 ---
 
-## 5. Fichiers de `p2/`
+## 5. Fichiers
 
 ```text
 p2/
@@ -129,6 +164,11 @@ p2/
     ├── app2.yaml       Deployment + Service app-two (3 replicas)
     ├── app3.yaml       Deployment + Service app-three (1 replica)
     └── ingress.yaml    app1.com -> app-one, app2.com -> app-two, défaut -> app-three
+p1/
+├── Makefile            install / up / status / clean / re
+├── Vagrantfile         mben-jadS + mben-jadSW ; provider et box choisis automatiquement
+├── scripts/            base.sh, k3s-server.sh, k3s-worker.sh, fetch-token.sh (jeton du server)
+└── conf/               00-vagrant-hardening.conf (SSH)
 docs/host-vm/
 └── start-debian.sh     sur le PC : lance la Debian avec QEMU/KVM
 ```
@@ -157,6 +197,8 @@ Forcer un provider : `VAGRANT_DEFAULT_PROVIDER=virtualbox make up` (ou `libvirt`
 | Guru Meditation VirtualBox | Ne plus lancer la Debian dans VirtualBox : `docs/host-vm/start-debian.sh` |
 | `/vagrant` pas à jour après modification de `confs/` | Sous libvirt c'est une copie rsync : `vagrant rsync` puis `vagrant provision` |
 | PC figé | Pas assez de RAM : fermer navigateur et VS Code inutiles, Debian en mode texte |
+| `make up` p1 ou p2 échoue, IP `192.168.56.110` déjà prise | L'autre partie tourne encore : `make clean` dans son dossier |
+| Debian introuvable après changement de poste | `goinfre` est local au poste : restaurer la copie du `.qcow2` |
 
 Plus de commandes : [`docs/04-commandes-debug.md`](docs/04-commandes-debug.md).
 
@@ -167,7 +209,7 @@ Plus de commandes : [`docs/04-commandes-debug.md`](docs/04-commandes-debug.md).
 ```text
 .
 ├── p1/      Partie 1 (K3s server + worker)
-├── p2/      Partie 2 (ce document)
+├── p2/      Partie 2 (K3s + 3 applications + Ingress)
 ├── p3/      Partie 3 (K3d + Argo CD)
 ├── bonus/   GitLab local
 └── docs/    guide d'apprentissage + docs/host-vm/start-debian.sh

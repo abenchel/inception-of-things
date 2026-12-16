@@ -4,6 +4,7 @@ Projet école : K3s + Vagrant. Seule la **Partie 2** existe (`p2/`) : 1 VM K3s s
 Réponds en français. Doc d'apprentissage complète dans `docs/` (lire `docs/README.md` d'abord).
 
 ## Structure
+- `p1/Vagrantfile` : idem, libvirt si `/dev/kvm` (server 1,5 Go, worker 1 Go). p1 et p2 partagent l IP .110 : une partie à la fois.
 - `p2/Vagrantfile` : VM `abenchelS`, IP `192.168.56.110`. Provider auto : libvirt si `/dev/kvm` (box Fedora 45 officielle, 2 CPU / 2 Go), sinon VirtualBox (box Ubuntu, 1 CPU / 1 Go). `HOST_ARCH=amd64|arm64` force l arch.
 - `p2/scripts/install.sh` (`make install`) : KVM + libvirt + Vagrant + vagrant-libvirt dans la Debian, bloque les modules VirtualBox.
 - `docs/host-vm/start-debian.sh` : sur le PC, lance la Debian avec QEMU/KVM (port SSH 2222).

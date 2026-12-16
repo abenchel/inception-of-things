@@ -8,9 +8,10 @@
 #   conf/                    configuration files uploaded to the VMs
 
 ARM64 = ["arm64", "aarch64"].include?(ENV.fetch("HOST_ARCH", `uname -m`.strip))
-# arm64 Linux host (Debian VM on the Mac): no VirtualBox there, only libvirt (QEMU emulation).
-# Everywhere else, VirtualBox only: never pick libvirt, even if the plugin is installed.
-LIBVIRT = ARM64 && RUBY_PLATFORM.include?("linux")
+# libvirt on Linux when KVM is there (the Debian VM, run under QEMU/KVM: VirtualBox nested in
+# VirtualBox was too slow for K3s, and VirtualBox + KVM cannot share VT-x), and on arm64 Linux
+# (Debian VM on the Mac: no VirtualBox there, QEMU emulation). Everywhere else, VirtualBox.
+LIBVIRT = RUBY_PLATFORM.include?("linux") && (ARM64 || File.exist?("/dev/kvm"))
 ENV["VAGRANT_DEFAULT_PROVIDER"] = LIBVIRT ? "libvirt" : "virtualbox"
 
 SERVER_IP = "192.168.56.110"
@@ -29,9 +30,13 @@ File.write(TOKEN_FILE, "", perm: 0600) unless File.exist?(TOKEN_FILE)
 Vagrant.configure("2") do |config|
   # VirtualBox on Apple Silicon (M1/M2/M3) only runs arm64 guests, and Fedora ships no
   # arm64 VirtualBox box, so use bento's there. Force with HOST_ARCH=amd64|arm64.
-  if LIBVIRT
+  if LIBVIRT && ARM64
     config.vm.box = "fedora-cloud-aarch64"
     config.vm.box_url = "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/aarch64/images/Fedora-Cloud-Base-Vagrant-libvirt-45-1.4.aarch64.vagrant.libvirt.box"
+  elsif LIBVIRT
+    # Official Fedora libvirt box (same one as p2)
+    config.vm.box = "fedora-cloud-libvirt"
+    config.vm.box_url = "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Vagrant-libvirt-45-1.4.x86_64.vagrant.libvirt.box"
   elsif ARM64
     config.vm.box = "bento/fedora-42"
   else
@@ -43,7 +48,7 @@ Vagrant.configure("2") do |config|
 
   # Nested virtualization (this host is itself a VM) makes boots slow:
   # allow 10 minutes instead of the default 5.
-  config.vm.boot_timeout = LIBVIRT ? 1800 : 600  # software emulation boots very slowly
+  config.vm.boot_timeout = (LIBVIRT && !File.exist?("/dev/kvm")) ? 1800 : 600  # software emulation boots very slowly
 
   config.vm.provider "virtualbox" do |vb|
     vb.gui = false
@@ -51,12 +56,19 @@ Vagrant.configure("2") do |config|
     vb.customize ["modifyvm", :id, "--audio-enabled", "off", "--usb-ohci", "off", "--usb-ehci", "off", "--usb-xhci", "off"]
   end
 
-  # arm64 Linux host only (same setup as p2). Needs: sudo apt install qemu-efi-aarch64
+  # libvirt (KVM on amd64, or arm64 Linux). arm64 needs: sudo apt install qemu-efi-aarch64
   if LIBVIRT
     config.vm.provider "libvirt" do |lv|
       lv.default_prefix = ""          # domains named mben-jadS / mben-jadSW
-      lv.memory = 1024
-      lv.cpus = ENV.fetch("CPUS", "2").to_i  # 2: emulated boot is much faster (VirtualBox stays at 1)
+      lv.memory = 1024                # the server gets more, see below
+      lv.cpus = ENV.fetch("CPUS", "2").to_i  # nested virtualization: 1 vCPU is too slow for K3s
+      if File.exist?("/dev/kvm")
+        lv.cpu_mode = "host-passthrough"
+      end
+    end
+  end
+  if LIBVIRT && ARM64
+    config.vm.provider "libvirt" do |lv|
       lv.machine_type = "virt"
       lv.machine_arch = "aarch64"
       lv.loader = "/usr/share/AAVMF/AAVMF_CODE.fd"  # arm64 + ACPI requires UEFI
@@ -90,7 +102,9 @@ Vagrant.configure("2") do |config|
       vb.cpus = ENV.fetch("CPUS", "1").to_i  # more on a slow host: CPUS=2 vagrant up
     end
     master.vm.provider "libvirt" do |lv|
-      lv.nvram = "/var/lib/libvirt/qemu/nvram/mben-jadS_VARS.fd"
+      # K3s server + Traefik in 1 GB under nested KVM: API server times out (seen on p2)
+      lv.memory = ENV.fetch("MEMORY", "1536").to_i
+      lv.nvram = "/var/lib/libvirt/qemu/nvram/mben-jadS_VARS.fd" if ARM64
     end
 
     master.vm.provision "file", source: "conf/00-vagrant-hardening.conf", destination: "/tmp/00-vagrant-hardening.conf"
@@ -113,7 +127,7 @@ Vagrant.configure("2") do |config|
       vb.cpus = ENV.fetch("CPUS", "1").to_i  # more on a slow host: CPUS=2 vagrant up
     end
     worker.vm.provider "libvirt" do |lv|
-      lv.nvram = "/var/lib/libvirt/qemu/nvram/mben-jadSW_VARS.fd"
+      lv.nvram = "/var/lib/libvirt/qemu/nvram/mben-jadSW_VARS.fd" if ARM64
     end
 
     # On the host: read the real token from the server before provisioning.

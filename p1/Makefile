@@ -2,9 +2,9 @@ S = scripts
 
 all: install
 
-# Installs VirtualBox + Vagrant on the host (Debian/Ubuntu). Then: vagrant up
+# Installs KVM + libvirt + Vagrant + vagrant-libvirt in the Debian VM (same script as p2). Then: make up
 install:
-	bash $(S)/install.sh
+	bash ../p2/scripts/install.sh
 
 # --no-parallel: libvirt would boot both VMs at once, before the server has a token for the worker
 # (VirtualBox is always sequential, so nothing changes there)
